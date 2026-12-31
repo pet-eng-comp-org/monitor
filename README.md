@@ -43,16 +43,19 @@ arquivo do tópico, só registra no journal: `journalctl -t monitor-vm`.
 
 ### Deploy que não chegou
 
-Para cada stack git-ops do Portainer, confere os dois elos que falham calados:
+Para cada stack git-ops do Portainer:
 
-- **busca** — o commit que o Portainer aplicou é o HEAD do ramo no GitHub? Deixa
-  de ser quando o token do Portainer vence ou o repositório muda de nome/dono.
-- **aplica** — as imagens dos containers da stack são as linhas `image:` do
-  compose que ele buscou?
+- **erro** — se a stack está em erro no Portainer (`Status == 4`), avisa na hora
+  com a mensagem registrada em `DeploymentStatus` (inclusive em stack manual).
+- **busca** — nas stacks ativas, o commit que o Portainer aplicou é o HEAD do
+  ramo no GitHub? Deixa de ser quando o token do Portainer vence ou o
+  repositório muda de nome/dono.
+- **aplica** — nas stacks ativas, as imagens dos containers da stack são as
+  linhas `image:` do compose que ele buscou?
 
-Diferença logo depois de um push é normal (o Portainer consulta a cada 5 min):
-só avisa se a mesma diferença dura 15 min. Também avisa 30 dias antes de um token
-do GitHub vencer.
+Em *busca* e *aplica*, diferença logo depois de um push é normal (o Portainer
+consulta a cada 5 min): só avisa se a mesma diferença dura 15 min. Também avisa
+30 dias antes de um token do GitHub vencer.
 
 Lê a API do Portainer com o token do backup (`/opt/backups/.portainer-token`) e
 o GitHub com `/opt/monitor/.gh-token-<dono>` (600, root): o mesmo token, só
