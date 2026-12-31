@@ -6,7 +6,7 @@
 # vida mandado no fim de cada rodada para de chegar (endereco em $DIR/.hc-url).
 set -uo pipefail
 
-DIR=/opt/monitor
+DIR=${DIR:-/opt/monitor}
 ESTADO=$DIR/estado; mkdir -p "$ESTADO"; touch "$ESTADO/falhando.txt" "$ESTADO/aviso" "$ESTADO/restarts.txt"
 TOPICO=$(cat "$DIR/.ntfy-topic" 2>/dev/null)
 DISCO_LIMITE=${DISCO_LIMITE:-85}
@@ -74,8 +74,9 @@ while read -r nome n; do
 done <<< "$atuais"
 echo "$atuais" > "$ESTADO/restarts.txt"
 
-# Deploy git-ops: o que roda tem que ser o que esta no ramo do repositorio. Dois
-# elos, e cada um falha calado:
+# Deploy git-ops: o que roda tem que ser o que esta no ramo do repositorio.
+#   erro   - stack em Status 4 no Portainer (deploy falhou): avisa na hora com a
+#            ultima mensagem de DeploymentStatus, inclusive em stack manual.
 #   busca  - o Portainer trouxe o ultimo commit? ConfigHash da stack == HEAD do
 #            ramo no GitHub. Para de bater se o token do Portainer vence ou o
 #            repositorio muda de nome ou de dono. So em stack com polling ou
@@ -90,7 +91,7 @@ echo "$atuais" > "$ESTADO/restarts.txt"
 # Token do GitHub em $DIR/.gh-token-<dono> (600): o mesmo que o Portainer usa para
 # aquele dono, entao vencer o dele aparece aqui. Sem o arquivo, a busca das stacks
 # daquele dono nao e checada. Aviso TOKEN_AVISO_S antes do vencimento.
-COMPOSE=/var/lib/docker/volumes/portainer_data/_data/compose
+COMPOSE=${COMPOSE:-/var/lib/docker/volumes/portainer_data/_data/compose}
 PORTAINER_TOKEN=${PORTAINER_TOKEN:-/opt/backups/.portainer-token}
 ATRASO_S=$((15 * 60))
 TOKEN_AVISO_S=$((30 * 86400))
@@ -117,7 +118,16 @@ elif docker run --rm --user root --network container:portainer -v "$SEG:/seg" cu
   declare -A token_visto=()
   # Separador \x1f, nao tab: tab e espaco em branco para o read, e ReferenceName
   # vazio (ramo padrao) juntaria os campos.
-  while IFS=$'\x1f' read -r id nome url ref hash arquivo auto; do
+  while IFS=$'\x1f' read -r id nome status url ref hash arquivo auto erro; do
+    if [ "$status" = 4 ]; then
+      if [ "${#erro}" -gt 300 ]; then
+        logger -t monitor-vm "$nome: stack em erro no Portainer: $erro"
+        erro="${erro:0:300}... (detalhe: journalctl -t monitor-vm)"
+      fi
+      problemas+=("deploy-erro:$nome"$'\t'"$nome: stack em erro no Portainer: ${erro:-sem mensagem}")
+      continue
+    fi
+
     repo=${url#https://github.com/}; repo=${repo%.git}; dono=${repo%%/*}
     tok="$DIR/.gh-token-$dono"
     if [ "$auto" = true ] && [ -r "$tok" ]; then
@@ -160,9 +170,11 @@ elif docker run --rm --user root --network container:portainer -v "$SEG:/seg" cu
       logger -t monitor-vm "$nome: sem container [$(echo $faltando)], versao antiga rodando [$(echo $velhas)]"
       problemas+=("deploy-aplica:$nome"$'\t'"$nome: containers nao rodam o compose de ${hash:0:7} (detalhe: journalctl -t monitor-vm)")
     fi
-  done < <(jq -r '.[] | select(.GitConfig != null and .Status == 1)
-                  | [.Id, .Name, .GitConfig.URL, (.GitConfig.ReferenceName // ""), .GitConfig.ConfigHash, .EntryPoint,
-                     ((.AutoUpdate.Interval // "") != "" or (.AutoUpdate.Webhook // "") != "")]
+  done < <(jq -r '.[] | select(.GitConfig != null and (.Status == 1 or .Status == 4))
+                  | [.Id, .Name, .Status, (.GitConfig.URL // ""), (.GitConfig.ReferenceName // ""), (.GitConfig.ConfigHash // ""), (.EntryPoint // ""),
+                     ((.AutoUpdate.Interval // "") != "" or (.AutoUpdate.Webhook // "") != ""),
+                     (([(.DeploymentStatus // [])[] | select(.Status == 4 and (.Message // "") != "") | .Message] | last // "")
+                       | gsub("[\r\n\t\u001f ]+"; " ") | sub("^ "; "") | sub(" $"; ""))]
                   | map(tostring) | join("\u001f")' "$SEG/stacks.json")
   sort -o "$ESTADO/deploy-desde.txt" "$SEG/desde" 2>/dev/null || : > "$ESTADO/deploy-desde.txt"
 else
@@ -172,7 +184,7 @@ fi
 # Token que baixa as imagens do GHCR (vm-pet-ghcr, conta pet-eng-comp-ufes,
 # so read:packages). Usado no docker login do root e no registro "GHCR" do
 # Portainer; se vencer, nenhuma stack consegue baixar imagem nova.
-GHCR_TOKEN=/root/.gh-vm-pet-ghcr
+GHCR_TOKEN=${GHCR_TOKEN:-/root/.gh-vm-pet-ghcr}
 if [ -r "$GHCR_TOKEN" ]; then
   printf 'Authorization: Bearer %s\n' "$(cat "$GHCR_TOKEN")" > "$SEG/ghcr"
   rm -f "$SEG/cab-ghcr"
